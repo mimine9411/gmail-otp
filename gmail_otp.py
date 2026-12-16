@@ -53,6 +53,7 @@ KEY_PATH = HOME_DIR / "app_key.json"
 TOKEN_PATH = HOME_DIR / "token.json"
 LOG_PATH = HOME_DIR / "log.txt"
 INSTALLED_SCRIPT = HOME_DIR / "gmail_otp.py"
+INSTANCE_TOKEN_PATH = HOME_DIR / "instance.token"  # secret the running copy requires before it quits
 FROZEN = getattr(sys, "frozen", False)  # built into a single program with PyInstaller
 
 AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
@@ -299,11 +300,15 @@ def authorize(app_key):
 
 
 def write_private(path, data):
-    path.write_text(json.dumps(data), encoding="utf-8")
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    write_private_text(path, json.dumps(data))
+
+
+def write_private_text(path, text):
+    """Creates the file readable by its owner only (0600 from the start, not chmod afterwards)."""
+    path.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write(text)
 
 
 class GmailApi:
@@ -669,7 +674,9 @@ def main():
     if "--run" not in sys.argv:
         # Started by hand: stop a running copy (update), install, then launch the background copy and quit.
         try:
-            socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=2).close()
+            token = INSTANCE_TOKEN_PATH.read_text(encoding="utf-8").strip()
+            with socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=2) as connection:
+                connection.sendall(token.encode())
             time.sleep(1.5)
         except OSError:
             pass
@@ -692,9 +699,23 @@ def main():
     except OSError:
         return  # already running
 
+    # Only a process able to read INSTANCE_TOKEN_PATH (the same user) can stop this copy;
+    # web pages or other users connecting to the port are ignored.
+    instance_token = secrets.token_hex(32)
+    write_private_text(INSTANCE_TOKEN_PATH, instance_token)
+
     def quit_when_asked():
-        lock.accept()  # a newer copy is being installed
-        os._exit(0)
+        while True:
+            connection, _ = lock.accept()
+            try:
+                connection.settimeout(2)
+                received = connection.recv(len(instance_token)).decode(errors="replace")
+            except OSError:
+                received = ""
+            finally:
+                connection.close()
+            if hmac.compare_digest(received, instance_token):
+                os._exit(0)  # a newer copy is being installed
 
     threading.Thread(target=quit_when_asked, daemon=True).start()
 
