@@ -9,7 +9,9 @@ to start with the computer. Run it again any time: it does not start twice.
 import base64
 import email
 import email.utils
+import getpass
 import hashlib
+import hmac
 import html
 import http.server
 import json
@@ -63,6 +65,10 @@ POPUP_SECONDS = 120
 CLIPBOARD_CLEAR_SECONDS = 60
 MAX_MESSAGE_AGE_SECONDS = 15 * 60
 SINGLE_INSTANCE_PORT = 47913
+
+# Application key encrypted with a password shared privately (see encrypt_app_key). Empty: the key itself is asked.
+EMBEDDED_KEY = "XZ5YyTO8R1sk5+DpI/4doEwe2kjc0J5TqYdwwxv+8aC8eNE2EdiPCX2pDO0en1sGqcPnbkuqYl2L4tRCx06Fe8X7QB96uOkiATBPnh1kXnA10xZtLb+NWedYkJogpQ5I4DCoMr5TcvNBp/dIb+7HRDQc8phqkfEP+MlwCEArCFvDnHPgXVbiXjkBHhlhF+vwB6t3g21QBoD/VdKfzogz0P0SbV+fgivdhGG1/lRWtrXsrTs="
+SCRYPT_N = 2 ** 17
 
 # French and English wording of one-time-code mails.
 KEYWORDS = re.compile(
@@ -165,25 +171,71 @@ def parse_app_key(text):
     return data
 
 
-def ask_app_key():
-    message = (
-        "Colle la clé d'application que l'on t'a envoyée,\n"
-        "puis clique sur OK."
-    )
-    for attempt in range(3):
-        text = None
-        if tk:
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            text = simpledialog.askstring(APP_NAME, message, parent=root)
-            root.destroy()
-        elif shutil.which("zenity"):
-            result = subprocess.run(["zenity", "--entry", "--title", APP_NAME, "--text", message], capture_output=True, text=True)
-            text = result.stdout
-        else:
-            text = input(message.replace("\n", " ") + " ")
+def derive_keys(password, salt):
+    material = hashlib.scrypt(password.encode(), salt=salt, n=SCRYPT_N, r=8, p=1, maxmem=512 * 1024 * 1024, dklen=64)
+    return material[:32], material[32:]
 
+
+def keystream_xor(key, data):
+    stream = b"".join(hmac.new(key, i.to_bytes(8, "big"), hashlib.sha256).digest() for i in range(len(data) // 32 + 1))
+    return bytes(a ^ b for a, b in zip(data, stream))
+
+
+def encrypt_app_key(app_key, password):
+    salt = secrets.token_bytes(16)
+    encryption_key, mac_key = derive_keys(password, salt)
+    ciphertext = keystream_xor(encryption_key, json.dumps(app_key).encode())
+    tag = hmac.new(mac_key, salt + ciphertext, hashlib.sha256).digest()
+    return base64.b64encode(salt + tag + ciphertext).decode()
+
+
+def decrypt_app_key(blob, password):
+    """Returns the application key, or None when the password is wrong."""
+    data = base64.b64decode(blob)
+    salt, tag, ciphertext = data[:16], data[16:48], data[48:]
+    encryption_key, mac_key = derive_keys(password, salt)
+    if not hmac.compare_digest(tag, hmac.new(mac_key, salt + ciphertext, hashlib.sha256).digest()):
+        return None
+
+    return json.loads(keystream_xor(encryption_key, ciphertext))
+
+
+def prompt(message, secret=False):
+    if tk:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        text = simpledialog.askstring(APP_NAME, message, parent=root, show="•" if secret else None)
+        root.destroy()
+        return text
+    if shutil.which("zenity"):
+        arguments = ["zenity", "--entry", "--title", APP_NAME, "--text", message] + (["--hide-text"] if secret else [])
+        result = subprocess.run(arguments, capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    return input(message.replace("\n", " ") + " ")
+
+
+def ask_app_key():
+    if EMBEDDED_KEY:
+        message = "Tape le mot de passe Gmail OTP\nque l'on t'a donné, puis clique sur OK."
+        for attempt in range(5):
+            password = prompt(message, secret=True)
+            if password is None:
+                sys.exit(0)
+            app_key = decrypt_app_key(EMBEDDED_KEY, password.strip())
+            if app_key:
+                return app_key
+            message = "Mot de passe incorrect.\nRéessaie, puis clique sur OK."
+        sys.exit("Mot de passe incorrect.")
+
+    return ask_raw_app_key()
+
+
+def ask_raw_app_key():
+    message = "Colle la clé d'application que l'on t'a envoyée,\npuis clique sur OK."
+    for attempt in range(3):
+        text = prompt(message)
         if text is None:
             sys.exit(0)
         try:
@@ -506,7 +558,27 @@ def uninstall():
 
 # --- Main --------------------------------------------------------------------------------------
 
+def embed_key(client_secret_path):
+    """Maintainer command: encrypts the OAuth client with a password and writes it into this file."""
+    client = json.loads(Path(client_secret_path).read_text(encoding="utf-8"))["installed"]
+    password = getpass.getpass("Mot de passe à donner aux utilisateurs : ")
+    if password != getpass.getpass("Retape-le : "):
+        sys.exit("Les deux mots de passe sont différents.")
+    if len(password) < 16:
+        sys.exit("Trop court : prends au moins 4 mots, par exemple cactus-velo-orage-lundi.")
+
+    blob = encrypt_app_key({"id": client["client_id"], "secret": client["client_secret"]}, password)
+    source = Path(__file__).read_text(encoding="utf-8")
+    source = re.sub(r'^EMBEDDED_KEY = ".*"$', f'EMBEDDED_KEY = "{blob}"', source, count=1, flags=re.M)
+    Path(__file__).write_text(source, encoding="utf-8")
+    print("Clé chiffrée enregistrée dans", __file__)
+
+
 def main():
+    if "--embed-key" in sys.argv:
+        embed_key(sys.argv[sys.argv.index("--embed-key") + 1])
+        return
+
     if "--uninstall" in sys.argv:
         uninstall()
         return

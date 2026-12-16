@@ -4,7 +4,7 @@ Quand tu reçois un **code de vérification** par mail sur Gmail, une petite fen
 
 Il n'y a rien d'autre à installer : un seul fichier à télécharger.
 
-> **Avant de commencer :** demande la **clé d'application** à la personne qui t'a envoyé ce lien. C'est un long texte, par exemple `eyJpZCI6...`. Garde-le sous la main.
+> **Avant de commencer :** demande le **mot de passe Gmail OTP** à la personne qui t'a envoyé ce lien.
 
 ---
 
@@ -68,8 +68,8 @@ Va directement à la section [Se connecter](#se-connecter-tous-les-ordinateurs).
 
 ## Se connecter (tous les ordinateurs)
 
-1. Une fenêtre **Gmail OTP** s'ouvre et demande la clé.
-   - **Colle la clé d'application** (clic droit, puis **Coller**).
+1. Une fenêtre **Gmail OTP** s'ouvre et demande un mot de passe.
+   - **Tape le mot de passe Gmail OTP** que l'on t'a donné.
    - Clique sur **OK**.
 2. Ton navigateur ouvre une page **Google**.
    - Choisis **ton compte Gmail**.
