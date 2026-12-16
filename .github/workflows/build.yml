@@ -16,7 +16,7 @@ jobs:
         include:
           - os: windows-latest
             asset: Gmail-OTP-Windows.exe
-          - os: macos-14
+          - os: macos-15
             asset: Gmail-OTP-Mac.zip
           - os: ubuntu-22.04
             asset: Gmail-OTP-Linux
