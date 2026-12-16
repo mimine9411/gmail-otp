@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Gmail OTP: shows one-time codes received in Gmail in a small popup; "Copier" copies the code.
+
+Works on Windows, macOS and Linux with only the Python standard library (tkinter included).
+First run: asks for the application key, opens the Google consent page, then installs itself
+to start with the computer. Run it again any time: it does not start twice.
+"""
+
+import base64
+import email
+import email.utils
+import hashlib
+import html
+import http.server
+import json
+import os
+import platform
+import queue
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+from email.header import decode_header, make_header
+from pathlib import Path
+
+try:
+    import tkinter as tk
+    from tkinter import simpledialog
+except ImportError:  # Linux without python3-tk
+    tk = None
+
+APP_NAME = "Gmail OTP"
+HOME_DIR = Path.home() / ".gmail-otp"
+KEY_PATH = HOME_DIR / "app_key.json"
+TOKEN_PATH = HOME_DIR / "token.json"
+LOG_PATH = HOME_DIR / "log.txt"
+INSTALLED_SCRIPT = HOME_DIR / "gmail_otp.py"
+
+AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
+TOKEN_URI = "https://oauth2.googleapis.com/token"
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
+GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+
+POLL_SECONDS = 1
+POPUP_SECONDS = 120
+CLIPBOARD_CLEAR_SECONDS = 60
+MAX_MESSAGE_AGE_SECONDS = 15 * 60
+SINGLE_INSTANCE_PORT = 47913
+
+# French and English wording of one-time-code mails.
+KEYWORDS = re.compile(
+    r"code|otp|\bpin\b|token|passcode|2fa|mfa|"
+    r"verif|vérif|authenti|confirm|valid|"
+    r"one[- ]time|single[- ]use|security|log ?in|sign[- ]?in|two[- ]factor|two[- ]step|"
+    r"usage unique|mot de passe temporaire|sécurité|securite|connexion|connecter|identifi|"
+    r"double authentification|deux étapes|activation",
+    re.IGNORECASE,
+)
+# Codes: G-123456, 123 456 / 123-456, 4-8 digits, or 6-8 uppercase letters and digits.
+CODE_PATTERNS = [
+    re.compile(r"\b[A-Z]{1,3}-\d{4,8}\b"),
+    re.compile(r"(?<![\d/.,:€$-])\d{2,4}(?:[ -]\d{2,4}){1,3}(?![\d%€$]|[/.,:-]\d)"),
+    re.compile(r"(?<![\d/.,:€$#-])\d{4,8}(?![\d%€$]|[/.,:-]\d)"),
+    re.compile(r"\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,8}\b"),
+]
+YEAR = re.compile(r"^(19|20)\d\d$")
+
+
+def log(message):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + message
+    print(line, flush=True)
+    try:
+        with LOG_PATH.open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
+    except OSError:
+        pass
+
+
+# --- Code detection ---------------------------------------------------------------------------
+
+def decoded(value):
+    try:
+        return str(make_header(decode_header(value or "")))
+    except Exception:
+        return value or ""
+
+
+def message_text(message):
+    parts = []
+    for part in message.walk():
+        content_type = part.get_content_type()
+        if content_type not in ("text/plain", "text/html") or part.get_filename():
+            continue
+
+        payload = part.get_payload(decode=True) or b""
+        text = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+        if content_type == "text/html":
+            text = re.sub(r"(?is)<(script|style).*?</\1>", " ", text)
+            text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+        parts.append(text)
+
+    return re.sub(r"[ \t\r\f\v]+", " ", "\n".join(parts))
+
+
+def find_code(subject, body):
+    """Returns the most likely one-time code, or None when the mail does not look like a code mail."""
+    if not KEYWORDS.search(subject) and not KEYWORDS.search(body[:3000]):
+        return None
+
+    for text in (subject, body[:5000]):
+        keyword_positions = [m.start() for m in KEYWORDS.finditer(text)]
+        candidates = []
+        for priority, pattern in enumerate(CODE_PATTERNS):
+            for match in pattern.finditer(text):
+                value = match.group()
+                if YEAR.match(value):
+                    continue
+                if priority == 1 and not 6 <= len(re.sub(r"\D", "", value)) <= 8:
+                    continue
+                distance = min((abs(match.start() - k) for k in keyword_positions), default=0)
+                candidates.append((distance > 200, distance, priority, value))
+
+        if candidates:
+            best = min(candidates)
+            if not best[0] or text is subject:
+                return best[3]
+
+    return None
+
+
+# --- Google sign-in -----------------------------------------------------------------------------
+
+def http_json(url, data=None, token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    body = urllib.parse.urlencode(data).encode() if data else None
+    request = urllib.request.Request(url, data=body, headers=headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def parse_app_key(text):
+    """The application key is base64 of {"id": client_id, "secret": client_secret}."""
+    text = re.sub(r"\s+", "", text or "")
+    data = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+    if not data.get("id") or not data.get("secret"):
+        raise ValueError("incomplete key")
+
+    return data
+
+
+def ask_app_key():
+    message = (
+        "Colle la clé d'application que l'on t'a envoyée,\n"
+        "puis clique sur OK."
+    )
+    for attempt in range(3):
+        text = None
+        if tk:
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            text = simpledialog.askstring(APP_NAME, message, parent=root)
+            root.destroy()
+        elif shutil.which("zenity"):
+            result = subprocess.run(["zenity", "--entry", "--title", APP_NAME, "--text", message], capture_output=True, text=True)
+            text = result.stdout
+        else:
+            text = input(message.replace("\n", " ") + " ")
+
+        if text is None:
+            sys.exit("Installation annulée.")
+        try:
+            return parse_app_key(text)
+        except Exception:
+            message = "Cette clé ne semble pas valide. Recolle-la en entier, puis clique sur OK."
+
+    sys.exit("Clé d'application invalide.")
+
+
+def authorize(app_key):
+    """Opens the Google consent page and stores the refresh token."""
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(16)
+    result = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if query.get("state", [""])[0] == state:
+                result.update({key: value[0] for key, value in query.items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("<h2>C'est bon ! Tu peux fermer cet onglet.</h2>".encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    redirect_uri = f"http://127.0.0.1:{server.server_port}"
+    url = AUTH_URI + "?" + urllib.parse.urlencode({
+        "client_id": app_key["id"],
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": GMAIL_SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": state,
+    })
+    print("La page Google s'ouvre dans ton navigateur : choisis ton compte puis autorise l'accès.")
+    webbrowser.open(url)
+    while "code" not in result and "error" not in result:
+        server.handle_request()
+
+    if "error" in result:
+        sys.exit("Accès refusé sur la page Google.")
+
+    token = http_json(TOKEN_URI, {
+        "client_id": app_key["id"],
+        "client_secret": app_key["secret"],
+        "code": result["code"],
+        "code_verifier": verifier,
+        "grant_type": "authorization_code",
+        "redirect_uri": redirect_uri,
+    })
+    write_private(TOKEN_PATH, {"refresh_token": token["refresh_token"]})
+
+
+def write_private(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+class GmailApi:
+    def __init__(self, app_key):
+        self.app_key = app_key
+        self.refresh_token = json.loads(TOKEN_PATH.read_text(encoding="utf-8"))["refresh_token"]
+        self.access_token = None
+        self.expires_at = 0
+
+    def get(self, path, **params):
+        if time.time() > self.expires_at - 60:
+            token = http_json(TOKEN_URI, {
+                "client_id": self.app_key["id"],
+                "client_secret": self.app_key["secret"],
+                "refresh_token": self.refresh_token,
+                "grant_type": "refresh_token",
+            })
+            self.access_token = token["access_token"]
+            self.expires_at = time.time() + token["expires_in"]
+
+        query = urllib.parse.urlencode(params)
+        return http_json(f"{GMAIL_API}/{path}?{query}", token=self.access_token)
+
+
+def watch_gmail(app_key, codes):
+    history_id = None
+    seen = set()
+
+    while True:
+        try:
+            api = GmailApi(app_key)
+            if history_id is None:
+                history_id = api.get("profile")["historyId"]
+            log("connecté à Gmail")
+
+            while True:
+                response = api.get("history", startHistoryId=history_id, historyTypes="messageAdded", labelId="INBOX")
+                history_id = response.get("historyId", history_id)
+                for entry in response.get("history", []):
+                    for added in entry.get("messagesAdded", []):
+                        message_id = added["message"]["id"]
+                        if message_id not in seen:
+                            seen.add(message_id)
+                            check_message(api, message_id, codes)
+                time.sleep(POLL_SECONDS)
+        except urllib.error.HTTPError as error:
+            details = error.read().decode(errors="replace")
+            log(f"erreur Gmail {error.code}")
+            if error.code == 404:
+                history_id = None
+            if "invalid_grant" in details:
+                TOKEN_PATH.unlink(missing_ok=True)
+                codes.put(("reauthorize", None, None))
+                return
+        except Exception as error:
+            log(f"connexion perdue : {error!r}")
+
+        time.sleep(5)
+
+
+def check_message(api, message_id, codes):
+    data = api.get(f"messages/{message_id}", format="raw")
+    if time.time() - int(data["internalDate"]) / 1000 > MAX_MESSAGE_AGE_SECONDS:
+        return
+
+    message = email.message_from_bytes(base64.urlsafe_b64decode(data["raw"]))
+    subject = decoded(message["Subject"])
+    name, address = email.utils.parseaddr(decoded(message["From"]))
+    code = find_code(subject, message_text(message))
+    if code:
+        log(f"code reçu de {address}")
+        codes.put((code, name or address, subject))
+
+
+# --- Popup -------------------------------------------------------------------------------------
+
+class Popup:
+    def __init__(self, codes):
+        self.codes = codes
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.root.after(200, self.poll)
+
+    def poll(self):
+        try:
+            while True:
+                code, sender, subject = self.codes.get_nowait()
+                if code == "reauthorize":
+                    self.reauthorize()
+                else:
+                    self.show(code, sender, subject)
+        except queue.Empty:
+            pass
+        self.root.after(200, self.poll)
+
+    def show(self, code, sender, subject):
+        window = tk.Toplevel(self.root)
+        window.title(APP_NAME)
+        window.attributes("-topmost", True)
+        window.resizable(False, False)
+        frame = tk.Frame(window, padx=18, pady=14)
+        frame.pack()
+        tk.Label(frame, text=sender, font=("TkDefaultFont", 10, "bold")).pack(anchor="w")
+        tk.Label(frame, text=subject[:60], fg="#555").pack(anchor="w")
+        tk.Label(frame, text=code, font=("TkDefaultFont", 26, "bold")).pack(pady=8)
+        buttons = tk.Frame(frame)
+        buttons.pack(fill="x")
+        tk.Button(buttons, text="Copier", width=12, command=lambda: self.copy(window, code)).pack(side="left")
+        tk.Button(buttons, text="Fermer", width=10, command=window.destroy).pack(side="right")
+
+        window.update_idletasks()
+        x = window.winfo_screenwidth() - window.winfo_width() - 30
+        y = window.winfo_screenheight() - window.winfo_height() - 90
+        window.geometry(f"+{x}+{y}")
+        window.bell()
+        window.after(POPUP_SECONDS * 1000, lambda: window.winfo_exists() and window.destroy())
+
+    def copy(self, window, code):
+        if re.fullmatch(r"[\d -]+", code):
+            code = re.sub(r"\D", "", code)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(code)
+        self.root.update()
+        window.destroy()
+        self.root.after(CLIPBOARD_CLEAR_SECONDS * 1000, lambda: self.clear(code))
+
+    def clear(self, code):
+        try:
+            if self.root.clipboard_get() == code:
+                self.root.clipboard_clear()
+        except tk.TclError:
+            pass
+
+    def reauthorize(self):
+        window = tk.Toplevel(self.root)
+        window.title(APP_NAME)
+        window.attributes("-topmost", True)
+        tk.Label(window, text="L'accès à Gmail a expiré.", padx=18, pady=12).pack()
+        tk.Button(window, text="Se reconnecter", command=lambda: (window.destroy(), restart())).pack(pady=(0, 12))
+
+
+def restart():
+    # Without --run the script redoes the Google sign-in (the token was deleted), then relaunches itself.
+    subprocess.Popen([python_without_console(), str(INSTALLED_SCRIPT)])
+    os._exit(0)
+
+
+# --- Start with the computer -------------------------------------------------------------------
+
+def python_without_console():
+    executable = Path(sys.executable)
+    if platform.system() == "Windows" and executable.name.lower() == "python.exe":
+        windowless = executable.with_name("pythonw.exe")
+        if windowless.exists():
+            return str(windowless)
+
+    return str(executable)
+
+
+def install_autostart():
+    system = platform.system()
+    command = [python_without_console(), str(INSTALLED_SCRIPT), "--run"]
+
+    if system == "Windows":
+        startup = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
+        (startup / "gmail-otp.vbs").write_text(
+            'CreateObject("WScript.Shell").Run """' + command[0] + '"" ""' + command[1] + '"" --run", 0\n',
+            encoding="utf-8",
+        )
+    elif system == "Darwin":
+        agents = Path.home() / "Library/LaunchAgents"
+        agents.mkdir(parents=True, exist_ok=True)
+        plist = agents / "com.gmail-otp.plist"
+        arguments = "".join(f"<string>{html.escape(part)}</string>" for part in command)
+        plist.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            '<plist version="1.0"><dict>'
+            "<key>Label</key><string>com.gmail-otp</string>"
+            f"<key>ProgramArguments</key><array>{arguments}</array>"
+            "<key>RunAtLoad</key><true/>"
+            "</dict></plist>\n",
+            encoding="utf-8",
+        )
+    else:
+        autostart = Path.home() / ".config/autostart"
+        autostart.mkdir(parents=True, exist_ok=True)
+        (autostart / "gmail-otp.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Gmail OTP\n"
+            f'Exec="{command[0]}" "{command[1]}" --run\nX-GNOME-Autostart-enabled=true\n',
+            encoding="utf-8",
+        )
+
+
+def uninstall():
+    for path in (
+        Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/Startup/gmail-otp.vbs",
+        Path.home() / "Library/LaunchAgents/com.gmail-otp.plist",
+        Path.home() / ".config/autostart/gmail-otp.desktop",
+    ):
+        if path.is_file():
+            path.unlink()
+    shutil.rmtree(HOME_DIR, ignore_errors=True)
+    print("Gmail OTP est désinstallé. Redémarre l'ordinateur pour l'arrêter complètement.")
+
+
+# --- Main --------------------------------------------------------------------------------------
+
+def main():
+    if "--uninstall" in sys.argv:
+        uninstall()
+        return
+
+    if tk is None:
+        sys.exit("Il manque tkinter. Sur Ubuntu/Debian : sudo apt install python3-tk")
+
+    HOME_DIR.mkdir(exist_ok=True)
+    if Path(__file__).resolve() != INSTALLED_SCRIPT.resolve():
+        shutil.copyfile(__file__, INSTALLED_SCRIPT)
+
+    if KEY_PATH.exists():
+        app_key = json.loads(KEY_PATH.read_text(encoding="utf-8"))
+    else:
+        app_key = ask_app_key()
+        write_private(KEY_PATH, app_key)
+
+    if not TOKEN_PATH.exists():
+        authorize(app_key)
+        install_autostart()
+
+    if "--run" not in sys.argv:
+        # Started by hand from a terminal: launch the background copy, so the terminal can be closed.
+        subprocess.Popen(
+            [python_without_console(), str(INSTALLED_SCRIPT), "--run"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+        )
+        print("C'est installé ! Gmail OTP tourne et démarrera tout seul avec l'ordinateur. Tu peux fermer cette fenêtre.")
+        return
+
+    try:
+        lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        lock.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+    except OSError:
+        return  # already running
+
+    codes = queue.Queue()
+    threading.Thread(target=watch_gmail, args=(app_key, codes), daemon=True).start()
+    Popup(codes).root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
