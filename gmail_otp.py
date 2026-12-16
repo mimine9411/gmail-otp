@@ -32,7 +32,15 @@ from email.header import decode_header, make_header
 from pathlib import Path
 
 try:
+    import certifi
+    import ssl
+    SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
+except ImportError:
+    SSL_CONTEXT = None
+
+try:
     import tkinter as tk
+    from tkinter import messagebox
     from tkinter import simpledialog
 except ImportError:  # Linux without python3-tk
     tk = None
@@ -43,6 +51,7 @@ KEY_PATH = HOME_DIR / "app_key.json"
 TOKEN_PATH = HOME_DIR / "token.json"
 LOG_PATH = HOME_DIR / "log.txt"
 INSTALLED_SCRIPT = HOME_DIR / "gmail_otp.py"
+FROZEN = getattr(sys, "frozen", False)  # built into a single program with PyInstaller
 
 AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -142,7 +151,7 @@ def http_json(url, data=None, token=None):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     body = urllib.parse.urlencode(data).encode() if data else None
     request = urllib.request.Request(url, data=body, headers=headers)
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=30, context=SSL_CONTEXT) as response:
         return json.loads(response.read())
 
 
@@ -176,11 +185,11 @@ def ask_app_key():
             text = input(message.replace("\n", " ") + " ")
 
         if text is None:
-            sys.exit("Installation annulée.")
+            sys.exit(0)
         try:
             return parse_app_key(text)
         except Exception:
-            message = "Cette clé ne semble pas valide. Recolle-la en entier, puis clique sur OK."
+            message = "Cette clé ne semble pas valide.\nRecolle-la en entier, puis clique sur OK."
 
     sys.exit("Clé d'application invalide.")
 
@@ -384,13 +393,59 @@ class Popup:
         tk.Button(window, text="Se reconnecter", command=lambda: (window.destroy(), restart())).pack(pady=(0, 12))
 
 
+def tell(message):
+    print(message)
+    if tk:
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        messagebox.showinfo(APP_NAME, message, parent=root)
+        root.destroy()
+
+
 def restart():
-    # Without --run the script redoes the Google sign-in (the token was deleted), then relaunches itself.
-    subprocess.Popen([python_without_console(), str(INSTALLED_SCRIPT)])
+    # Without --run the program redoes the Google sign-in (the token was deleted), then relaunches itself.
+    subprocess.Popen(installed_command()[:-1])
     os._exit(0)
 
 
 # --- Start with the computer -------------------------------------------------------------------
+
+def installed_command():
+    """Command that starts the installed copy in background mode."""
+    if not FROZEN:
+        return [python_without_console(), str(INSTALLED_SCRIPT), "--run"]
+
+    executable = Path(sys.executable)
+    if platform.system() == "Darwin" and ".app/" in str(executable):
+        bundle = next(p for p in executable.parents if p.suffix == ".app")
+        return [str(HOME_DIR / bundle.name / executable.relative_to(bundle)), "--run"]
+
+    return [str(HOME_DIR / executable.name), "--run"]
+
+
+def copy_installed():
+    """Keeps a copy in HOME_DIR, so the downloaded file can be deleted."""
+    if not FROZEN:
+        if Path(__file__).resolve() != INSTALLED_SCRIPT.resolve():
+            shutil.copyfile(__file__, INSTALLED_SCRIPT)
+        return
+
+    executable = Path(sys.executable)
+    if platform.system() == "Darwin" and ".app/" in str(executable):
+        bundle = next(p for p in executable.parents if p.suffix == ".app")
+        target = HOME_DIR / bundle.name
+        if bundle.resolve() != target.resolve():
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(bundle, target, symlinks=True)
+            # The user already allowed the downloaded app: do not make Gatekeeper ask again for the copy.
+            subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(target)], check=False)
+        return
+
+    target = HOME_DIR / executable.name
+    if executable.resolve() != target.resolve():
+        shutil.copy2(executable, target)
+
 
 def python_without_console():
     executable = Path(sys.executable)
@@ -404,12 +459,12 @@ def python_without_console():
 
 def install_autostart():
     system = platform.system()
-    command = [python_without_console(), str(INSTALLED_SCRIPT), "--run"]
+    command = installed_command()
 
     if system == "Windows":
         startup = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup"
         (startup / "gmail-otp.vbs").write_text(
-            'CreateObject("WScript.Shell").Run """' + command[0] + '"" ""' + command[1] + '"" --run", 0\n',
+            'CreateObject("WScript.Shell").Run "' + " ".join('""' + part + '""' for part in command) + '", 0\n',
             encoding="utf-8",
         )
     elif system == "Darwin":
@@ -432,7 +487,7 @@ def install_autostart():
         autostart.mkdir(parents=True, exist_ok=True)
         (autostart / "gmail-otp.desktop").write_text(
             "[Desktop Entry]\nType=Application\nName=Gmail OTP\n"
-            f'Exec="{command[0]}" "{command[1]}" --run\nX-GNOME-Autostart-enabled=true\n',
+            "Exec=" + " ".join(f'"{part}"' for part in command) + "\nX-GNOME-Autostart-enabled=true\n",
             encoding="utf-8",
         )
 
@@ -460,8 +515,6 @@ def main():
         sys.exit("Il manque tkinter. Sur Ubuntu/Debian : sudo apt install python3-tk")
 
     HOME_DIR.mkdir(exist_ok=True)
-    if Path(__file__).resolve() != INSTALLED_SCRIPT.resolve():
-        shutil.copyfile(__file__, INSTALLED_SCRIPT)
 
     if KEY_PATH.exists():
         app_key = json.loads(KEY_PATH.read_text(encoding="utf-8"))
@@ -471,17 +524,26 @@ def main():
 
     if not TOKEN_PATH.exists():
         authorize(app_key)
-        install_autostart()
 
     if "--run" not in sys.argv:
-        # Started by hand from a terminal: launch the background copy, so the terminal can be closed.
+        # Started by hand: install, then launch the background copy and quit.
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            probe.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+            probe.close()
+        except OSError:
+            tell("Gmail OTP est déjà en marche.")
+            return
+
+        copy_installed()
+        install_autostart()
         subprocess.Popen(
-            [python_without_console(), str(INSTALLED_SCRIPT), "--run"],
+            installed_command(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
         )
-        print("C'est installé ! Gmail OTP tourne et démarrera tout seul avec l'ordinateur. Tu peux fermer cette fenêtre.")
+        tell("C'est installé !\n\nQuand tu recevras un code par mail, une petite fenêtre l'affichera.\nGmail OTP démarrera tout seul avec l'ordinateur.")
         return
 
     try:

@@ -1,0 +1,62 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: [gmail_otp.py, .github/workflows/build.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            asset: Gmail-OTP-Windows.exe
+          - os: macos-latest
+            asset: Gmail-OTP-Mac.zip
+          - os: ubuntu-22.04
+            asset: Gmail-OTP-Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Tk (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk tk-dev
+      - run: pip install pyinstaller certifi
+      - name: Build
+        shell: bash
+        run: pyinstaller --onefile --windowed --name Gmail-OTP gmail_otp.py
+      - name: Package
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Windows) cp dist/Gmail-OTP.exe "${{ matrix.asset }}" ;;
+            macOS)   ditto -c -k --keepParent dist/Gmail-OTP.app "${{ matrix.asset }}" ;;
+            Linux)   cp dist/Gmail-OTP "${{ matrix.asset }}" ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Gmail OTP" --notes "Télécharge le fichier de ton ordinateur, puis suis le guide : https://github.com/${GH_REPO}#readme"
+          gh release upload latest Gmail-OTP-Windows.exe Gmail-OTP-Mac.zip Gmail-OTP-Linux --clobber

@@ -1,103 +1,133 @@
 # Gmail OTP
 
-Quand tu reçois un **code de vérification** par mail sur Gmail, une petite fenêtre l'affiche sur ton ordinateur. Clique sur **Copier**, puis colle le code où tu en as besoin.
+Quand tu reçois un **code de vérification** par mail sur Gmail, une petite fenêtre l'affiche en bas à droite de ton écran. Clique sur **Copier**, puis colle le code où tu en as besoin.
 
-Avant de commencer, demande la **clé d'application** à la personne qui t'a envoyé ce lien.
+Il n'y a rien d'autre à installer : un seul fichier à télécharger.
 
----
-
-## 1. Installer Python
-
-Choisis ton ordinateur :
-
-### Windows
-
-1. Ouvre ce lien et clique sur le gros bouton jaune **Download Python** : https://www.python.org/downloads/
-2. Lance le fichier téléchargé.
-3. **Coche la case « Add python.exe to PATH »** en bas de la fenêtre, puis clique sur **Install Now**.
-
-### Mac
-
-1. Ouvre ce lien et clique sur le gros bouton jaune **Download Python** : https://www.python.org/downloads/
-2. Lance le fichier téléchargé et clique sur **Continuer** jusqu'à la fin.
-3. À la fin, une fenêtre de dossier s'ouvre : **double-clique sur « Install Certificates.command »**.
-
-### Linux (Ubuntu, Debian…)
-
-Python est déjà installé. Ouvre un terminal (**Ctrl + Alt + T**), colle cette commande, puis appuie sur **Entrée** et tape ton mot de passe si on te le demande :
-
-```
-sudo apt install -y python3-tk
-```
+> **Avant de commencer :** demande la **clé d'application** à la personne qui t'a envoyé ce lien. C'est un long texte, par exemple `eyJpZCI6...`. Garde-le sous la main.
 
 ---
 
-## 2. Installer Gmail OTP
+## Windows
 
-Ouvre un terminal :
+**1. Télécharger**
 
-- **Windows** : appuie sur la touche **Windows**, tape `PowerShell`, puis appuie sur **Entrée**.
-- **Mac** : appuie sur **Cmd + Espace**, tape `Terminal`, puis appuie sur **Entrée**.
-- **Linux** : appuie sur **Ctrl + Alt + T**.
+Clique ici : **[Télécharger Gmail OTP pour Windows](https://github.com/mimine9411/gmail-otp/releases/latest/download/Gmail-OTP-Windows.exe)**
 
-Copie la commande de ton ordinateur, colle-la dans le terminal, puis appuie sur **Entrée**.
+**2. Ouvrir**
 
-**Windows :**
+1. Ouvre ton dossier **Téléchargements**.
+2. Double-clique sur **Gmail-OTP-Windows**.
+3. Une fenêtre bleue « Windows a protégé votre ordinateur » s'affiche. C'est normal.
+   - Clique sur **Informations complémentaires**.
+   - Puis clique sur **Exécuter quand même**.
 
-```
-iwr https://raw.githubusercontent.com/mimine9411/gmail-otp/main/gmail_otp.py -OutFile gmail_otp.py; python gmail_otp.py
-```
+**3. Se connecter**
 
-**Mac et Linux :**
-
-```
-curl -fsSL -o gmail_otp.py https://raw.githubusercontent.com/mimine9411/gmail-otp/main/gmail_otp.py && python3 gmail_otp.py
-```
+Va directement à la section [Se connecter](#se-connecter-tous-les-ordinateurs).
 
 ---
 
-## 3. Se connecter
+## Mac
 
-1. Une fenêtre s'ouvre : **colle la clé d'application**, puis clique sur **OK**.
-2. Une page Google s'ouvre dans ton navigateur. **Choisis ton compte Gmail.**
-3. Google affiche « Google n'a pas validé cette application » : clique sur **Paramètres avancés**, puis sur **Accéder à Gmail OTP**.
-4. Clique sur **Continuer** pour autoriser la lecture de tes mails.
-5. La page affiche « C'est bon ! » : **c'est terminé**. Tu peux fermer le navigateur et le terminal.
+**1. Télécharger**
 
-Gmail OTP démarrera tout seul à chaque allumage de l'ordinateur.
+Clique ici : **[Télécharger Gmail OTP pour Mac](https://github.com/mimine9411/gmail-otp/releases/latest/download/Gmail-OTP-Mac.zip)**
+
+**2. Ouvrir**
+
+1. Ouvre ton dossier **Téléchargements**.
+2. Double-clique sur **Gmail-OTP-Mac.zip**. Un fichier **Gmail-OTP** apparaît.
+3. Double-clique sur **Gmail-OTP**. Le Mac affiche « Gmail-OTP ne peut pas être ouvert ». C'est normal : clique sur **OK** (ou **Terminé**).
+4. Ouvre le menu **Pomme**, puis **Réglages système**, puis **Confidentialité et sécurité**.
+5. Descends tout en bas. À côté de « Gmail-OTP a été bloqué », clique sur **Ouvrir quand même**.
+6. Clique encore sur **Ouvrir quand même**, puis tape le mot de passe de ton Mac.
+
+**3. Se connecter**
+
+Va directement à la section [Se connecter](#se-connecter-tous-les-ordinateurs).
+
+---
+
+## Linux
+
+**1. Télécharger et ouvrir**
+
+1. Ouvre un terminal : appuie sur **Ctrl + Alt + T**.
+2. Copie cette commande, colle-la dans le terminal (**Ctrl + Maj + V**), puis appuie sur **Entrée** :
+
+```
+curl -fsSL -o ~/Gmail-OTP https://github.com/mimine9411/gmail-otp/releases/latest/download/Gmail-OTP-Linux && chmod +x ~/Gmail-OTP && ~/Gmail-OTP
+```
+
+**2. Se connecter**
+
+Va directement à la section [Se connecter](#se-connecter-tous-les-ordinateurs).
+
+---
+
+## Se connecter (tous les ordinateurs)
+
+1. Une fenêtre **Gmail OTP** s'ouvre et demande la clé.
+   - **Colle la clé d'application** (clic droit, puis **Coller**).
+   - Clique sur **OK**.
+2. Ton navigateur ouvre une page **Google**.
+   - Choisis **ton compte Gmail**.
+3. Google affiche « **Google n'a pas validé cette application** ». C'est normal.
+   - Clique sur **Paramètres avancés** (en bas à gauche).
+   - Puis clique sur **Accéder à Gmail OTP (non sécurisé)**.
+4. Google demande l'autorisation de lire tes mails.
+   - Clique sur **Continuer**.
+5. La page affiche « **C'est bon ! Tu peux fermer cet onglet.** »
+   - Ferme l'onglet.
+6. Une fenêtre affiche « **C'est installé !** »
+   - Clique sur **OK**.
+
+**C'est fini.** Gmail OTP tourne en arrière-plan et démarrera tout seul à chaque allumage de l'ordinateur. Tu peux supprimer le fichier téléchargé.
 
 ---
 
 ## Tester
 
-Envoie-toi un mail avec le sujet `Votre code de vérification` et le texte `Votre code est 482913.`
-
-Quelques secondes après, une fenêtre affiche **482913**.
+1. Envoie-toi un mail à ta propre adresse Gmail :
+   - Sujet : `Votre code de vérification`
+   - Texte : `Votre code est 482913.`
+2. Quelques secondes après, une fenêtre affiche **482913** en bas à droite de l'écran.
+3. Clique sur **Copier** : le code est copié. Tu peux le coller avec **Ctrl + V** (ou **Cmd + V** sur Mac).
 
 ---
 
 ## Questions
 
 **Est-ce que quelqu'un d'autre peut lire mes mails ?**
-Non. Gmail OTP lit tes mails uniquement sur ton ordinateur, en lecture seule. Il n'envoie rien à personne. Voir les [règles de confidentialité](https://mimine9411.github.io/gmail-otp/privacy.html).
+Non. Gmail OTP lit tes mails uniquement sur ton ordinateur, en lecture seule, et n'envoie rien à personne. Voir les [règles de confidentialité](https://mimine9411.github.io/gmail-otp/privacy.html).
 
 **Une fenêtre dit « L'accès à Gmail a expiré ».**
-Clique sur **Se reconnecter**, puis refais l'étape 3.
+Clique sur **Se reconnecter**, puis refais la section [Se connecter](#se-connecter-tous-les-ordinateurs) à partir de l'étape 2.
+
+**Je ne reçois plus rien.**
+Redémarre l'ordinateur. Si ça ne marche toujours pas, retélécharge le fichier et ouvre-le à nouveau.
 
 **Désinstaller**
 
-Colle cette commande dans un terminal, puis appuie sur **Entrée**.
+- **Windows** : appuie sur **Windows + R**, colle cette ligne, puis appuie sur **Entrée** :
 
-Windows :
+  ```
+  %USERPROFILE%\.gmail-otp\Gmail-OTP.exe --uninstall
+  ```
 
-```
-python $HOME\.gmail-otp\gmail_otp.py --uninstall
-```
+- **Mac** : ouvre **Terminal** (Cmd + Espace, tape `Terminal`), colle cette ligne, puis appuie sur **Entrée** :
 
-Mac et Linux :
+  ```
+  ~/.gmail-otp/Gmail-OTP.app/Contents/MacOS/Gmail-OTP --uninstall
+  ```
 
-```
-python3 ~/.gmail-otp/gmail_otp.py --uninstall
-```
+- **Linux** : dans un terminal, colle cette ligne, puis appuie sur **Entrée** :
 
-Pour retirer aussi l'accès Gmail : https://myaccount.google.com/permissions → **Gmail OTP** → **Supprimer l'accès**.
+  ```
+  ~/.gmail-otp/Gmail-OTP --uninstall
+  ```
+
+Puis redémarre l'ordinateur.
+
+Pour retirer aussi l'accès à Gmail : ouvre https://myaccount.google.com/permissions, clique sur **Gmail OTP**, puis sur **Supprimer l'accès**.
