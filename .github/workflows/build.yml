@@ -16,7 +16,7 @@ jobs:
         include:
           - os: windows-latest
             asset: Gmail-OTP-Windows.exe
-          - os: macos-latest
+          - os: macos-14
             asset: Gmail-OTP-Mac.zip
           - os: ubuntu-22.04
             asset: Gmail-OTP-Linux
@@ -48,6 +48,7 @@ jobs:
 
   release:
     needs: build
+    if: ${{ !cancelled() }}  # publish what was built even if one system failed
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -59,4 +60,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --title "Gmail OTP" --notes "Télécharge le fichier de ton ordinateur, puis suis le guide : https://github.com/${GH_REPO}#readme"
-          gh release upload latest Gmail-OTP-Windows.exe Gmail-OTP-Mac.zip Gmail-OTP-Linux --clobber
+          gh release upload latest $(ls Gmail-OTP-* 2>/dev/null) --clobber
