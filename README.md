@@ -1,6 +1,9 @@
 # Gmail OTP
 
-Quand tu reçois un **code de vérification** par mail sur Gmail, une petite fenêtre l'affiche en bas à droite de ton écran. Clique sur **Copier**, puis colle le code où tu en as besoin.
+Quand tu reçois un **code de vérification** par mail sur Gmail, une **notification** l'affiche sur ton ordinateur :
+
+- **Windows et Mac** : le code est **déjà copié**, colle-le directement.
+- **Linux** : clique sur la notification pour copier le code.
 
 Il n'y a rien d'autre à installer : un seul fichier à télécharger.
 
@@ -92,8 +95,8 @@ Va directement à la section [Se connecter](#se-connecter-tous-les-ordinateurs).
 1. Envoie-toi un mail à ta propre adresse Gmail :
    - Sujet : `Votre code de vérification`
    - Texte : `Votre code est 482913.`
-2. Quelques secondes après, une fenêtre affiche **482913** en bas à droite de l'écran.
-3. Clique sur **Copier** : le code est copié. Tu peux le coller avec **Ctrl + V** (ou **Cmd + V** sur Mac).
+2. Quelques secondes après, une notification affiche **Code : 482913**.
+3. Colle le code avec **Ctrl + V** (ou **Cmd + V** sur Mac). Sur Linux, clique d'abord sur la notification.
 
 ---
 
@@ -104,6 +107,9 @@ Non. Gmail OTP lit tes mails uniquement sur ton ordinateur, en lecture seule, et
 
 **Une fenêtre dit « L'accès à Gmail a expiré ».**
 Clique sur **Se reconnecter**, puis refais la section [Se connecter](#se-connecter-tous-les-ordinateurs) à partir de l'étape 2.
+
+**Mettre à jour Gmail OTP**
+Retélécharge le fichier et ouvre-le, comme la première fois. Pas besoin de te reconnecter.
 
 **Je ne reçois plus rien.**
 Redémarre l'ordinateur. Si ça ne marche toujours pas, retélécharge le fichier et ouvre-le à nouveau.

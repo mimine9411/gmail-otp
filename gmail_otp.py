@@ -378,6 +378,38 @@ def check_message(api, message_id, codes):
         codes.put((code, name or address, subject))
 
 
+# --- Notifications ------------------------------------------------------------------------------
+
+WINDOWS_TOAST = r"""
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$texts = $xml.GetElementsByTagName('text')
+$texts.Item(0).AppendChild($xml.CreateTextNode($env:OTP_TITLE)) | Out-Null
+$texts.Item(1).AppendChild($xml.CreateTextNode($env:OTP_BODY)) | Out-Null
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+"""
+
+
+def notify_windows(title, body):
+    # Texts go through environment variables, never into the script itself.
+    subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOAST],
+        env={**os.environ, "OTP_TITLE": title, "OTP_BODY": body},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=True, timeout=20,
+    )
+
+
+def notify_mac(title, body):
+    subprocess.run(
+        ["osascript", "-e", "on run argv", "-e",
+         'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"',
+         "-e", "end run", title, body],
+        check=True, timeout=20,
+    )
+
+
 # --- Popup -------------------------------------------------------------------------------------
 
 class Popup:
@@ -393,11 +425,45 @@ class Popup:
                 code, sender, subject = self.codes.get_nowait()
                 if code == "reauthorize":
                     self.reauthorize()
+                elif code == "copy":
+                    self.copy(None, sender)
                 else:
-                    self.show(code, sender, subject)
+                    self.notify(code, sender, subject)
         except queue.Empty:
             pass
         self.root.after(200, self.poll)
+
+    def notify(self, code, sender, subject):
+        """Native notification: clickable "Copier" on Linux; elsewhere the code is copied right away."""
+        title = f"Code : {code}"
+        system = platform.system()
+
+        if system == "Linux" and shutil.which("notify-send"):
+            threading.Thread(target=self.linux_notification, args=(code, title, f"{sender}\n{subject}"), daemon=True).start()
+            return
+
+        self.copy(None, code)
+        body = f"Copié dans le presse-papiers\n{sender}"
+        try:
+            if system == "Windows":
+                notify_windows(title, body)
+                return
+            if system == "Darwin":
+                notify_mac(title, body)
+                return
+        except Exception as error:
+            log(f"notification impossible : {error!r}")
+
+        self.show(code, sender, subject)
+
+    def linux_notification(self, code, title, body):
+        result = subprocess.run(
+            ["notify-send", "-a", APP_NAME, "-i", "mail-unread", "-u", "critical",
+             "-A", "default=Copier", "-A", "copy=Copier", "--wait", title, body],
+            capture_output=True, text=True,
+        )
+        if result.stdout.strip():
+            self.codes.put(("copy", code, None))
 
     def show(self, code, sender, subject):
         window = tk.Toplevel(self.root)
@@ -427,7 +493,8 @@ class Popup:
         self.root.clipboard_clear()
         self.root.clipboard_append(code)
         self.root.update()
-        window.destroy()
+        if window:
+            window.destroy()
         self.root.after(CLIPBOARD_CLEAR_SECONDS * 1000, lambda: self.clear(code))
 
     def clear(self, code):
@@ -496,7 +563,9 @@ def copy_installed():
 
     target = HOME_DIR / executable.name
     if executable.resolve() != target.resolve():
-        shutil.copy2(executable, target)
+        temporary = target.with_name(target.name + ".new")
+        shutil.copy2(executable, temporary)
+        os.replace(temporary, target)
 
 
 def python_without_console():
@@ -598,14 +667,12 @@ def main():
         authorize(app_key)
 
     if "--run" not in sys.argv:
-        # Started by hand: install, then launch the background copy and quit.
+        # Started by hand: stop a running copy (update), install, then launch the background copy and quit.
         try:
-            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            probe.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
-            probe.close()
+            socket.create_connection(("127.0.0.1", SINGLE_INSTANCE_PORT), timeout=2).close()
+            time.sleep(1.5)
         except OSError:
-            tell("Gmail OTP est déjà en marche.")
-            return
+            pass
 
         copy_installed()
         install_autostart()
@@ -621,8 +688,15 @@ def main():
     try:
         lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         lock.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+        lock.listen(1)
     except OSError:
         return  # already running
+
+    def quit_when_asked():
+        lock.accept()  # a newer copy is being installed
+        os._exit(0)
+
+    threading.Thread(target=quit_when_asked, daemon=True).start()
 
     codes = queue.Queue()
     threading.Thread(target=watch_gmail, args=(app_key, codes), daemon=True).start()
